@@ -6,7 +6,9 @@ iPhone-App zur Arbeitszeiterfassung: Kommen-Zeit, Regler für Arbeitszeit und Pa
 ## Aufbau
 
 ```
-zeitkonto-app/
+WorkingTimeTracker/
+├── project.yml             Xcode-Projekt für XcodeGen
+├── .github/workflows/      CI/CD-Pipeline
 ├── ZeitkontoCore/          Rechenkern als Swift-Paket, ohne Oberfläche, mit Tests
 │   ├── Sources/ZeitkontoCore/
 │   │   ├── LocalDate.swift     Kalendertage ohne Zeitzonen-Probleme, ISO-Kalenderwochen
@@ -19,41 +21,81 @@ zeitkonto-app/
 └── App/Zeitkonto/          SwiftUI-Oberfläche
     ├── ZeitkontoApp.swift
     ├── Persistence/        SwiftData-Modell, Speichern, Einstellungen über iCloud, Export-Dateien
-    └── Views/              Heute, Woche, Statistik, Einstellungen
+    ├── Views/              Heute, Woche, Statistik, Einstellungen
+    └── Assets.xcassets     App-Icon und Akzentfarbe
+App/Info.plist, App/Zeitkonto.entitlements   App-Einstellungen und iCloud-Berechtigungen
 ```
 
 Die Oberfläche rechnet nichts selbst. Alle Zahlen kommen aus `ZeitkontoCore`, deshalb
 lässt sich die Rechenlogik ohne iPhone und ohne Xcode testen.
 
-## Xcode-Projekt einrichten (einmalig, ca. 10 Minuten)
+## Auf dem Mac starten
 
-Voraussetzung: Mac mit Xcode 16 oder neuer.
+Das Xcode-Projekt wird mit [XcodeGen](https://github.com/yonaskolb/XcodeGen) aus `project.yml`
+erzeugt und nicht eingecheckt. Capabilities (iCloud, CloudKit, Key-Value Store, Hintergrund-Push),
+App-Icon und Info.plist sind schon eingerichtet.
 
-1. **Neues Projekt:** Xcode → File → New → Project… → iOS → **App**.
-   - Product Name: `Zeitkonto`
-   - Interface: SwiftUI, Language: Swift, Storage: **None**
-   - Speichern im Ordner `zeitkonto-app` (neben `App` und `ZeitkontoCore`).
-2. **Vorlagen-Dateien entfernen:** Die von Xcode erzeugten Dateien `ZeitkontoApp.swift` und
-   `ContentView.swift` löschen (Move to Trash).
-3. **App-Code hinzufügen:** Den Inhalt von `App/Zeitkonto` (die Datei `ZeitkontoApp.swift` und
-   die Ordner `Persistence` und `Views`) in die Projektnavigation ziehen.
-   „Copy items if needed“ an, Target `Zeitkonto` angehakt.
-4. **Rechenkern einbinden:** File → Add Package Dependencies… → **Add Local…** → Ordner
-   `ZeitkontoCore` wählen → Bibliothek `ZeitkontoCore` zum Target `Zeitkonto` hinzufügen.
-5. **Mindestversion:** Target → General → Minimum Deployments → **iOS 17.0**.
-6. **Signing & Capabilities** (Target → Signing & Capabilities):
-   - Team: deinen Developer-Account wählen.
-   - **+ Capability → iCloud:** Haken bei **CloudKit** und bei **Key-value storage**.
-     Unter Containers mit **+** einen Container anlegen, z. B. `iCloud.de.deinname.zeitkonto`.
-   - **+ Capability → Background Modes:** Haken bei **Remote notifications**.
-7. **Starten:** iPhone anschließen oder Simulator wählen und ⌘R drücken.
-   Im Simulator klappt der iCloud-Sync nur, wenn du dich dort unter Einstellungen mit deiner Apple-ID anmeldest.
+```bash
+brew install xcodegen
+```
 
-### Vor TestFlight oder App Store
+```bash
+DEVELOPMENT_TEAM=DEINE_TEAM_ID xcodegen generate && open Zeitkonto.xcodeproj
+```
 
-Im [CloudKit-Dashboard](https://icloud.developer.apple.com) beim Container unter
-**Schema → Deploy Schema Changes…** das Schema nach *Production* übertragen.
-Für Builds direkt aus Xcode ist das nicht nötig.
+Dann iPhone oder Simulator wählen und ⌘R drücken. Im Simulator klappt der iCloud-Sync nur,
+wenn du dich dort unter Einstellungen mit deiner Apple-ID anmeldest.
+
+Bundle-ID: `de.colibri75.zeitkonto`, iCloud-Container: `iCloud.de.colibri75.zeitkonto`.
+Ändern lässt sich die Bundle-ID in `project.yml` (`PRODUCT_BUNDLE_IDENTIFIER`).
+
+## CI/CD mit GitHub Actions
+
+Die Pipeline steht in `.github/workflows/ci.yml`.
+
+| Wann | Was passiert |
+|---|---|
+| Jeder Push, jeder Branch | Rechenkern-Tests (Linux), App für den Simulator bauen (macOS) |
+| Push auf `main` oder manuell gestartet | zusätzlich: archivieren, signieren, an **TestFlight** hochladen |
+
+Die Build-Nummer ist die laufende Nummer des Pipeline-Laufs, sie steigt also automatisch.
+Die Versionsnummer (`MARKETING_VERSION`, aktuell 1.0) steht in `project.yml`.
+Fehlen die Secrets, wird der TestFlight-Schritt mit einer Warnung übersprungen.
+
+### Einmalige Einrichtung für TestFlight
+
+1. **Bundle-ID registrieren** auf [developer.apple.com](https://developer.apple.com/account/resources/identifiers/list):
+   - Identifiers → **+** → App IDs → App → Bundle ID (explicit) `de.colibri75.zeitkonto`.
+   - Capabilities: **iCloud** (mit CloudKit) und **Push Notifications** anhaken.
+   - Identifiers → **+** → iCloud Containers → `iCloud.de.colibri75.zeitkonto` anlegen und
+     danach bei der App-ID unter iCloud → *Configure* zuordnen.
+2. **App anlegen** in [App Store Connect](https://appstoreconnect.apple.com/apps): **+** → Neue App →
+   iOS, Name (muss im App Store eindeutig sein, z. B. „Zeitkonto – Arbeitszeit“),
+   Sprache Deutsch, Bundle-ID von oben, SKU beliebig (z. B. `zeitkonto`).
+3. **API-Schlüssel erzeugen:** App Store Connect → Benutzer und Zugriff → Integrationen →
+   App Store Connect API → Teamschlüssel → **+**. Rolle **Admin** (nötig, damit die Pipeline
+   Zertifikate und Profile selbst verwalten kann). Die `.p8`-Datei herunterladen
+   (geht nur einmal), Schlüssel-ID und Aussteller-ID (Issuer ID) notieren.
+4. **Team-ID** nachsehen: developer.apple.com → Account → Membership details.
+5. **Secrets in GitHub** anlegen: Repository → Settings → Secrets and variables → Actions →
+   *New repository secret*:
+
+   | Name | Inhalt |
+   |---|---|
+   | `ASC_KEY_ID` | Schlüssel-ID, z. B. `ABC123DEF4` |
+   | `ASC_ISSUER_ID` | Aussteller-ID (UUID) |
+   | `ASC_KEY_P8` | kompletter Inhalt der `.p8`-Datei inklusive `-----BEGIN PRIVATE KEY-----` und `-----END PRIVATE KEY-----` |
+   | `APPLE_TEAM_ID` | Team-ID, z. B. `A1B2C3D4E5` |
+
+6. **CloudKit-Schema nach Production übertragen.** TestFlight-Builds nutzen die
+   Production-Umgebung von CloudKit. Dafür die App einmal aus Xcode starten und einen Tag
+   erfassen (legt das Schema in Development an), dann im
+   [CloudKit-Dashboard](https://icloud.developer.apple.com) beim Container
+   **Deploy Schema Changes…** wählen. Ohne diesen Schritt funktioniert die App in TestFlight,
+   aber der iCloud-Sync nicht. Nach Änderungen am Datenmodell muss das wiederholt werden.
+
+Danach landet jeder Push auf `main` nach ein paar Minuten Verarbeitung bei Apple in TestFlight.
+Die Exportbestimmungen sind über `ITSAppUsesNonExemptEncryption = NO` schon beantwortet.
 
 ## Tests ausführen
 
