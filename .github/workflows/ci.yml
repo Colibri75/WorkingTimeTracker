@@ -124,7 +124,7 @@ jobs:
             exit 1
           fi
 
-      - name: Anmeldung bei App Store Connect prüfen
+      - name: Zugang bei Apple prüfen
         if: steps.check.outputs.ready == 'true'
         env:
           BUNDLE_ID: de.colibri75.zeitkonto

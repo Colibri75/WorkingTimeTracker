@@ -32,31 +32,78 @@ if ENV["JWT_ONLY"]
   exit 0
 end
 
-uri = URI("https://api.appstoreconnect.apple.com/v1/apps?filter%5BbundleId%5D=#{bundle_id}")
-request = Net::HTTP::Get.new(uri, "Authorization" => "Bearer #{token}")
-response = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(request) }
-body = JSON.parse(response.body) rescue {}
-Array(body["errors"]).each do |error|
-  puts "Apple meldet: #{error['code']} – #{error['title']}: #{error['detail']}"
+def get(path, token)
+  uri = URI("https://api.appstoreconnect.apple.com#{path}")
+  request = Net::HTTP::Get.new(uri, "Authorization" => "Bearer #{token}")
+  response = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(request) }
+  body = JSON.parse(response.body) rescue {}
+  Array(body["errors"]).each do |error|
+    puts "  Apple meldet: #{error['code']} – #{error['title']}: #{error['detail']}"
+  end
+  [response.code.to_i, body]
 end
 
-case response.code.to_i
+problems = []
+
+# 1. App in App Store Connect
+status, body = get("/v1/apps?filter%5BbundleId%5D=#{bundle_id}", token)
+case status
 when 200
-  apps = body.fetch("data", [])
-  if apps.empty?
-    puts "::error::Anmeldung bei App Store Connect klappt, aber es gibt keine App mit der Bundle-ID #{bundle_id}. " \
-         "Bitte in App Store Connect unter Apps → + → Neue App anlegen."
-    exit 1
+  app = body.fetch("data", []).first
+  if app
+    puts "✓ Anmeldung bei App Store Connect klappt. App gefunden: #{app.dig('attributes', 'name')}"
+  else
+    problems << "Es gibt in App Store Connect keine App mit der Bundle-ID #{bundle_id}. Bitte unter Apps → + → Neue App anlegen."
   end
-  puts "Anmeldung bei App Store Connect erfolgreich. App gefunden: #{apps.first.dig('attributes', 'name')}"
 when 401
   puts "::error::Apple lehnt den API-Schlüssel ab (401). Schlüssel-ID, Issuer-ID und .p8-Datei gehören nicht zusammen, " \
        "der Schlüssel wurde widerrufen oder es ist ein individueller Schlüssel statt eines Teamschlüssels."
   exit 1
-when 403
-  puts "::error::Der API-Schlüssel ist gültig, hat aber nicht genug Rechte (403). Bitte einen Teamschlüssel mit der Rolle Admin verwenden."
-  exit 1
 else
-  puts "::error::Unerwartete Antwort von App Store Connect: HTTP #{response.code}"
+  problems << "App-Abfrage: unerwartete Antwort HTTP #{status}."
+end
+
+# 2. Bundle-ID im Developer-Portal (braucht Zugriff auf Zertifikate, IDs und Profile)
+status, body = get("/v1/bundleIds?filter%5Bidentifier%5D=#{bundle_id}&include=bundleIdCapabilities&limit=200", token)
+case status
+when 200
+  record = body.fetch("data", []).find { |b| b.dig("attributes", "identifier") == bundle_id }
+  if record.nil?
+    problems << "Die Bundle-ID #{bundle_id} ist im Developer-Portal nicht registriert (Identifiers → + → App IDs)."
+  else
+    puts "✓ Bundle-ID #{bundle_id} ist registriert."
+    team = ENV["DEVELOPMENT_TEAM"].to_s
+    seed = record.dig("attributes", "seedId").to_s
+    if !team.empty? && !seed.empty?
+      if team == seed
+        puts "✓ APPLE_TEAM_ID passt zum Team des API-Schlüssels."
+      else
+        problems << "APPLE_TEAM_ID gehört nicht zum Team des API-Schlüssels. Die richtige Team-ID steht auf " \
+                    "developer.apple.com unter Account → Membership details."
+      end
+    end
+    capabilities = Array(body["included"]).map { |c| c.dig("attributes", "capabilityType") }
+    puts "  Aktivierte Capabilities: #{capabilities.empty? ? 'keine' : capabilities.join(', ')}"
+    problems << "Bei der Bundle-ID fehlt die Capability iCloud." unless capabilities.include?("ICLOUD")
+    problems << "Bei der Bundle-ID fehlt die Capability Push Notifications." unless capabilities.include?("PUSH_NOTIFICATIONS")
+  end
+when 403
+  problems << "Der API-Schlüssel darf keine Zertifikate, IDs und Profile verwalten (403). Bitte einen Teamschlüssel mit der Rolle Admin anlegen."
+else
+  problems << "Bundle-ID-Abfrage: unerwartete Antwort HTTP #{status}."
+end
+
+# 3. Zertifikate lesen (dasselbe Recht, das Xcode zum automatischen Signieren braucht)
+status, _ = get("/v1/certificates?limit=1", token)
+if status == 200
+  puts "✓ Der API-Schlüssel darf Zertifikate verwalten."
+elsif status == 403
+  problems << "Der API-Schlüssel darf keine Zertifikate verwalten (403). Bitte einen Teamschlüssel mit der Rolle Admin anlegen."
+end
+
+if problems.empty?
+  puts "Alle Prüfungen bestanden."
+else
+  problems.uniq.each { |p| puts "::error::#{p}" }
   exit 1
 end
