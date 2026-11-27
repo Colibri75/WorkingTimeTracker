@@ -1,55 +1,21 @@
-# Meldet sich mit dem API-Schlüssel bei App Store Connect an und gibt Apples Antwort lesbar aus.
-# Secrets werden nicht ausgegeben. Erwartet ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH und BUNDLE_ID.
-require "openssl"
-require "base64"
-require "json"
-require "net/http"
+# Prüft vor dem Bauen, ob der API-Schlüssel und die Einstellungen bei Apple passen,
+# und gibt Apples Antworten lesbar aus. Erwartet zusätzlich BUNDLE_ID und DEVELOPMENT_TEAM.
+require_relative "asc"
 
-def b64url(data)
-  Base64.urlsafe_encode64(data, padding: false)
-end
-
-def jwt(key_id:, issuer_id:, key_path:)
-  key = OpenSSL::PKey::EC.new(File.read(key_path))
-  now = Time.now.to_i
-  header = { alg: "ES256", kid: key_id, typ: "JWT" }
-  payload = { iss: issuer_id, iat: now, exp: now + 600, aud: "appstoreconnect-v1" }
-  signing_input = "#{b64url(header.to_json)}.#{b64url(payload.to_json)}"
-  der = key.sign(OpenSSL::Digest.new("SHA256"), signing_input)
-  # ES256 verlangt die Signatur als r||s mit je 32 Byte statt DER.
-  r, s = OpenSSL::ASN1.decode(der).value.map do |n|
-    n.value.to_s(2).b.rjust(32, "\x00".b)
-  end
-  "#{signing_input}.#{b64url(r + s)}"
-end
-
-token = jwt(key_id: ENV.fetch("ASC_KEY_ID"), issuer_id: ENV.fetch("ASC_ISSUER_ID"),
-            key_path: ENV.fetch("ASC_KEY_PATH"))
 bundle_id = ENV.fetch("BUNDLE_ID")
 
 if ENV["JWT_ONLY"]
-  puts token
+  puts ASC.token
   exit 0
-end
-
-def get(path, token)
-  uri = URI("https://api.appstoreconnect.apple.com#{path}")
-  request = Net::HTTP::Get.new(uri, "Authorization" => "Bearer #{token}")
-  response = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(request) }
-  body = JSON.parse(response.body) rescue {}
-  Array(body["errors"]).each do |error|
-    puts "  Apple meldet: #{error['code']} – #{error['title']}: #{error['detail']}"
-  end
-  [response.code.to_i, body]
 end
 
 problems = []
 
 # 1. App in App Store Connect
-status, body = get("/v1/apps?filter%5BbundleId%5D=#{bundle_id}", token)
+status, body = ASC.request(:get, "/v1/apps?filter%5BbundleId%5D=#{bundle_id}")
 case status
 when 200
-  app = body.fetch("data", []).first
+  app = Array(body["data"]).first
   if app
     puts "✓ Anmeldung bei App Store Connect klappt. App gefunden: #{app.dig('attributes', 'name')}"
   else
@@ -63,11 +29,10 @@ else
   problems << "App-Abfrage: unerwartete Antwort HTTP #{status}."
 end
 
-# 2. Bundle-ID im Developer-Portal (braucht Zugriff auf Zertifikate, IDs und Profile)
-status, body = get("/v1/bundleIds?filter%5Bidentifier%5D=#{bundle_id}&include=bundleIdCapabilities&limit=200", token)
+# 2. Bundle-ID im Developer-Portal
+status, record, body = ASC.find_bundle_id(bundle_id)
 case status
 when 200
-  record = body.fetch("data", []).find { |b| b.dig("attributes", "identifier") == bundle_id }
   if record.nil?
     problems << "Die Bundle-ID #{bundle_id} ist im Developer-Portal nicht registriert (Identifiers → + → App IDs)."
   else
@@ -93,8 +58,8 @@ else
   problems << "Bundle-ID-Abfrage: unerwartete Antwort HTTP #{status}."
 end
 
-# 3. Zertifikate lesen (dasselbe Recht, das Xcode zum automatischen Signieren braucht)
-status, _ = get("/v1/certificates?limit=1", token)
+# 3. Zertifikate lesen (dasselbe Recht wird zum Signieren gebraucht)
+status, _ = ASC.request(:get, "/v1/certificates?limit=1")
 if status == 200
   puts "✓ Der API-Schlüssel darf Zertifikate verwalten."
 elsif status == 403

@@ -77,11 +77,9 @@ jobs:
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
 
-      - name: Xcode-Projekt erzeugen
+      - name: XcodeGen installieren
         if: steps.check.outputs.ready == 'true'
-        run: |
-          brew install xcodegen
-          xcodegen generate
+        run: brew install xcodegen
 
       - name: API-Schlüssel ablegen
         if: steps.check.outputs.ready == 'true'
@@ -130,6 +128,45 @@ jobs:
           BUNDLE_ID: de.colibri75.zeitkonto
         run: ruby .github/scripts/check_asc_api.rb
 
+      - name: Zertifikat und Profil für diesen Lauf anlegen
+        if: steps.check.outputs.ready == 'true'
+        env:
+          BUNDLE_ID: de.colibri75.zeitkonto
+          SIGNING_DIR: ${{ runner.temp }}/signing
+        run: ruby .github/scripts/signing.rb setup
+
+      - name: Profil prüfen
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          PLIST="$RUNNER_TEMP/signing/profile.plist"
+          security cms -D -i "$RUNNER_TEMP/signing/profile.mobileprovision" > "$PLIST"
+          if /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.icloud-container-identifiers" "$PLIST" 2>/dev/null \
+               | grep -q "iCloud.de.colibri75.zeitkonto"; then
+            echo "✓ Profil enthält den iCloud-Container."
+          else
+            echo "::error::Der iCloud-Container iCloud.de.colibri75.zeitkonto ist der App-ID nicht zugeordnet. developer.apple.com → Identifiers → de.colibri75.zeitkonto → iCloud → Configure → Container anhaken → Save."
+            exit 1
+          fi
+
+      - name: Schlüsselbund einrichten
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          KC="$RUNNER_TEMP/signing/ci.keychain-db"
+          KC_PW=$(openssl rand -hex 16)
+          security create-keychain -p "$KC_PW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PW" "$KC"
+          security import "$RUNNER_TEMP/signing/dist.key" -k "$KC" -t priv -f openssl -A
+          security import "$RUNNER_TEMP/signing/dist.cer" -k "$KC" -t cert -f x509 -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KC"
+          echo "CI_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+
+      - name: Xcode-Projekt erzeugen
+        if: steps.check.outputs.ready == 'true'
+        run: xcodegen generate --spec project-ci.yml
+
       - name: Archivieren
         if: steps.check.outputs.ready == 'true'
         run: |
@@ -140,14 +177,11 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Zeitkonto.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$ASC_KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
-            CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $CI_KEYCHAIN"
 
-      - name: Signieren und hochladen
+      - name: Hochladen
         if: steps.check.outputs.ready == 'true'
         run: |
           set -o pipefail
@@ -158,8 +192,13 @@ jobs:
           <dict>
             <key>method</key><string>app-store-connect</string>
             <key>destination</key><string>upload</string>
-            <key>signingStyle</key><string>automatic</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
             <key>teamID</key><string>${DEVELOPMENT_TEAM}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>de.colibri75.zeitkonto</key><string>${PROFILE_NAME}</string>
+            </dict>
             <key>uploadSymbols</key><true/>
           </dict>
           </plist>
@@ -168,13 +207,19 @@ jobs:
             -archivePath "$RUNNER_TEMP/Zeitkonto.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
             -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates \
             -authenticationKeyPath "$ASC_KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
           echo "### Build $BUILD_NUMBER an TestFlight übergeben" >> "$GITHUB_STEP_SUMMARY"
           echo "Nach der Verarbeitung durch Apple (meist 5–15 Minuten) erscheint er in TestFlight." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: API-Schlüssel entfernen
+      - name: Zertifikat und Profil wieder löschen
+        if: always() && steps.check.outputs.ready == 'true'
+        run: ruby .github/scripts/signing.rb cleanup
+
+      - name: Aufräumen
         if: always()
-        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+        run: |
+          if [ -n "$CI_KEYCHAIN" ]; then security delete-keychain "$CI_KEYCHAIN" || true; fi
+          rm -rf "$RUNNER_TEMP/signing"
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8

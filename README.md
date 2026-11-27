@@ -62,6 +62,13 @@ Die Build-Nummer ist die laufende Nummer des Pipeline-Laufs, sie steigt also aut
 Die Versionsnummer (`MARKETING_VERSION`, aktuell 1.0) steht in `project.yml`.
 Fehlen die Secrets, wird der TestFlight-Schritt mit einer Warnung übersprungen.
 
+**Signieren:** Die Pipeline legt pro Lauf über die App Store Connect API ein Apple-Distribution-Zertifikat
+und ein App-Store-Profil an (`.github/scripts/signing.rb`), signiert damit und löscht beides danach wieder.
+Automatisches Signieren durch `xcodebuild` funktioniert mit einem API-Schlüssel nicht, sobald die App
+einen iCloud-Container nutzt. Bereits hochgeladene Builds bleiben gültig, weil Apple sie für TestFlight
+selbst neu signiert. Vor dem Bauen prüft `.github/scripts/check_asc_api.rb` Schlüssel, Team-ID,
+Bundle-ID und Capabilities und meldet Probleme verständlich.
+
 ### Einmalige Einrichtung für TestFlight
 
 1. **Bundle-ID registrieren** auf [developer.apple.com](https://developer.apple.com/account/resources/identifiers/list):
