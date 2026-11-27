@@ -140,8 +140,10 @@ jobs:
         run: |
           PLIST="$RUNNER_TEMP/signing/profile.plist"
           security cms -D -i "$RUNNER_TEMP/signing/profile.mobileprovision" > "$PLIST"
-          if /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.icloud-container-identifiers" "$PLIST" 2>/dev/null \
-               | grep -q "iCloud.de.colibri75.zeitkonto"; then
+          CONTAINERS=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.icloud-container-identifiers" "$PLIST" 2>/dev/null \
+                        | grep -o 'iCloud\.[A-Za-z0-9.-]*' | tr '\n' ' ')
+          echo "iCloud-Container im Profil: ${CONTAINERS:-keine}"
+          if echo "$CONTAINERS" | grep -qw "iCloud.de.colibri75.zeitkonto"; then
             echo "✓ Profil enthält den iCloud-Container."
           else
             echo "::error::Der iCloud-Container iCloud.de.colibri75.zeitkonto ist der App-ID nicht zugeordnet. developer.apple.com → Identifiers → de.colibri75.zeitkonto → iCloud → Configure → Container anhaken → Save."
