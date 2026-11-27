@@ -124,6 +124,12 @@ jobs:
             exit 1
           fi
 
+      - name: Anmeldung bei App Store Connect prüfen
+        if: steps.check.outputs.ready == 'true'
+        env:
+          BUNDLE_ID: de.colibri75.zeitkonto
+        run: ruby .github/scripts/check_asc_api.rb
+
       - name: Archivieren
         if: steps.check.outputs.ready == 'true'
         run: |
