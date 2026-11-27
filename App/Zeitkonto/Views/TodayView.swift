@@ -116,8 +116,8 @@ struct TodayView: View {
                 valueText: "\(draft.pauseMinutes) min",
                 tint: .orange,
                 value: $draft.pauseMinutes,
-                range: 0...120,
-                scaleLabels: ["0", "30", "60", "90", "120 min"],
+                range: 0...180,
+                scaleLabels: ["0", "30", "60", "90", "120", "150", "180 min"],
                 onCommit: persist
             )
 

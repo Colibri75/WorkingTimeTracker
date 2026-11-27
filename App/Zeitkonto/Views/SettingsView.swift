@@ -35,7 +35,7 @@ struct SettingsView: View {
                 Section("Vorgaben für neue Tage") {
                     DatePicker("Gekommen um", selection: $bindable.settings.defaultStartMinutes.asTimeOfDay(),
                                displayedComponents: .hourAndMinute)
-                    Stepper(value: $bindable.settings.defaultPauseMinutes, in: 0...120, step: 5) {
+                    Stepper(value: $bindable.settings.defaultPauseMinutes, in: 0...180, step: 5) {
                         LabeledContent("Pause", value: "\(s.defaultPauseMinutes) min")
                     }
                 }
