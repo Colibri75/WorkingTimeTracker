@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import CloudKit
 import UniformTypeIdentifiers
 import ZeitkontoCore
 
@@ -11,6 +12,7 @@ struct SettingsView: View {
     @State private var showImporter = false
     @State private var confirmDeleteAll = false
     @State private var importMessage: String?
+    @State private var iCloudStatus = "Wird geprüft …"
 
     var body: some View {
         @Bindable var bindable = store
@@ -81,8 +83,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("iCloud-Sync",
-                                   value: FileManager.default.ubiquityIdentityToken == nil ? "Nicht angemeldet" : "Aktiv")
+                    LabeledContent("iCloud-Sync", value: iCloudStatus)
                     ShareLink(item: CSVExport(text: konto.csv()), preview: SharePreview("Zeitkonto.csv")) {
                         Label("Als CSV exportieren", systemImage: "tablecells")
                     }
@@ -107,6 +108,10 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Einstellungen")
+            .task { iCloudStatus = await Self.cloudStatusText() }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                Task { iCloudStatus = await Self.cloudStatusText() }
+            }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
                 importBackup(result)
             }
@@ -122,6 +127,22 @@ struct SettingsView: View {
             } message: {
                 Text(importMessage ?? "")
             }
+        }
+    }
+
+    /// Fragt CloudKit direkt. iCloud Drive muss dafür nicht eingeschaltet sein.
+    private static func cloudStatusText() async -> String {
+        do {
+            switch try await CKContainer.default().accountStatus() {
+            case .available: return "Aktiv"
+            case .noAccount: return "Nicht angemeldet"
+            case .restricted: return "Eingeschränkt"
+            case .temporarilyUnavailable: return "Vorübergehend nicht verfügbar"
+            case .couldNotDetermine: return "Unbekannt"
+            @unknown default: return "Unbekannt"
+            }
+        } catch {
+            return "Unbekannt"
         }
     }
 
