@@ -91,6 +91,39 @@ jobs:
           chmod 600 "$KEY_PATH"
           echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
 
+      - name: Zugangsdaten prüfen
+        if: steps.check.outputs.ready == 'true'
+        # Prüft nur das Format; die Werte selbst werden nicht ausgegeben.
+        run: |
+          ok=true
+          if [[ ! "$ASC_KEY_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::ASC_KEY_ID hat nicht das erwartete Format (10 Zeichen, Großbuchstaben und Ziffern, z. B. 2X9R4HXF34). Länge: ${#ASC_KEY_ID}."
+            ok=false
+          fi
+          if [[ ! "$ASC_ISSUER_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::ASC_ISSUER_ID hat nicht das erwartete Format (UUID mit Bindestrichen, 36 Zeichen). Länge: ${#ASC_ISSUER_ID}."
+            ok=false
+          fi
+          if [[ ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::APPLE_TEAM_ID hat nicht das erwartete Format (10 Zeichen, z. B. A1B2C3D4E5). Länge: ${#DEVELOPMENT_TEAM}."
+            ok=false
+          fi
+          if ! head -1 "$ASC_KEY_PATH" | grep -q -- "-----BEGIN PRIVATE KEY-----"; then
+            echo "::error::ASC_KEY_P8 beginnt nicht mit -----BEGIN PRIVATE KEY-----. Bitte den kompletten Inhalt der .p8-Datei eintragen."
+            ok=false
+          elif ! grep -q -- "-----END PRIVATE KEY-----" "$ASC_KEY_PATH"; then
+            echo "::error::ASC_KEY_P8 endet nicht mit -----END PRIVATE KEY-----. Bitte den kompletten Inhalt der .p8-Datei eintragen."
+            ok=false
+          elif ! openssl pkey -in "$ASC_KEY_PATH" -noout 2>/dev/null; then
+            echo "::error::ASC_KEY_P8 lässt sich nicht als Schlüssel lesen. Meist fehlen die Zeilenumbrüche; bitte den Inhalt der .p8-Datei unverändert einfügen."
+            ok=false
+          fi
+          if [ "$ok" = true ]; then
+            echo "Format aller Zugangsdaten ist in Ordnung."
+          else
+            exit 1
+          fi
+
       - name: Archivieren
         if: steps.check.outputs.ready == 'true'
         run: |
